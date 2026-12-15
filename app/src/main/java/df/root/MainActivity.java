@@ -369,14 +369,7 @@ public class MainActivity extends Activity implements IReporter {
     /** "=== setup ===" -> "SETUP"; "=== exploit (patching files) ===" ->
      *  "PATCHING"; "=== exploit failed: x ===" -> "EXPLOIT FAILED: X". */
     private static String stripHeader(String t) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("^===\\s*(.*?)\\s*===$").matcher(t);
-        if (!m.matches()) return t;
-        String h = m.group(1).toUpperCase(Locale.ROOT);
-        // The native binary still prints "=== exploit (patching files) ===";
-        // the UI shows the short form.
-        if (h.equals("EXPLOIT (PATCHING FILES)")) return "PATCHING";
-        return h;
+        return ExploitRunner.stripHeader(t);
     }
 
     /** The log's first line. Deliberately generic: the device banner that
@@ -474,12 +467,7 @@ public class MainActivity extends Activity implements IReporter {
     }
 
     private int bootCount() {
-        try {
-            return android.provider.Settings.Global.getInt(getContentResolver(),
-                    android.provider.Settings.Global.BOOT_COUNT, -1);
-        } catch (Exception e) {
-            return -1;
-        }
+        return ExploitRunner.bootCount(this);
     }
 
     private String readLastLog() {
@@ -685,8 +673,10 @@ public class MainActivity extends Activity implements IReporter {
                 && createDeviceProtectedStorageContext()
                         .getSharedPreferences("dfroot", MODE_PRIVATE)
                         .getBoolean("last_run_success", false);
+        String lastLower = last.toLowerCase(Locale.ROOT);
         boolean lastFailed = hasLastLog
-                && last.toLowerCase(Locale.ROOT).contains("=== exploit failed");
+                && (lastLower.contains("=== exploit failed")
+                        || lastLower.contains("exploit failed:"));
         if (hookedNoRoot) {
             // Nothing at all used to be drawn on this path: a boot that was hooked without root
             // showed an empty bar, which reads as "nothing happened" when the truth is that the
@@ -695,7 +685,7 @@ public class MainActivity extends Activity implements IReporter {
             // relabels the pill "Run exploit", while the boot block above settled it on "Reboot".
             binding.twoStep.setSeg1(1f, getString(R.string.progress_percent, 100));
             binding.twoStep.setSeg2(1f, R.string.progress_no_su, 0xFFE57373);
-        } else if (rootedNow || lastSuccess) {
+        } else if (rootedNow) {
             binding.twoStep.setSeg1(1f, getString(R.string.progress_percent, 100));
             binding.twoStep.setSeg2(1f, R.string.progress_verified, 0xFFFFFFFF);
         } else if (lastFailed) {
@@ -882,6 +872,9 @@ public class MainActivity extends Activity implements IReporter {
                         : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 PackageManager.DONT_KILL_APP);
             binding.switchAutoSoftReboot.setEnabled(checked);
+            createDeviceProtectedStorageContext()
+                    .getSharedPreferences("dfroot", MODE_PRIVATE)
+                    .edit().putInt(BootService.PREF_BOOT_FAIL_COUNT, 0).apply();
             // Toggling on is the resume gesture for a crash-loop pause (#235): the pause flag
             // and the attempt counter go with it. A no-op while no pause is set.
             if (checked) clearAutorunPause();
@@ -1274,6 +1267,13 @@ public class MainActivity extends Activity implements IReporter {
                     mSuWasPresent = up;
                     // A root that went away is a root that has not been promised anything yet.
                     if (!up) mAutorunTried = false;
+                    Log.i(TAG, "rootwatch: su_present=" + up + " state=" + RootState.state());
+                    if (up && RootState.state() == RootState.State.ROOTED) {
+                        failedRun = false;
+                        binding.twoStep.setSeg1(1f, getString(R.string.progress_percent, 100));
+                        binding.twoStep.setSeg2(1f, R.string.progress_verified, 0xFFFFFFFF);
+                    }
+                    updateRunButton();
                     mExec.execute(MainActivity.this::refreshRecovery);
                 }
                 mMain.postDelayed(this, ROOT_WATCH_MS);
@@ -2616,8 +2616,10 @@ public class MainActivity extends Activity implements IReporter {
                         : "failed to patch files";
                 report("\n=== exploit failed: " + why + " ===\n");
             }
-            mDeCtx.getSharedPreferences("dfroot", MODE_PRIVATE)
-                    .edit().putBoolean("last_run_success", rc == 0).apply();
+            SharedPreferences.Editor ed = mDeCtx.getSharedPreferences("dfroot", MODE_PRIVATE).edit();
+            ed.putBoolean("last_run_success", rc == 0);
+            if (rc == 0) ed.putInt(BootService.PREF_BOOT_FAIL_COUNT, 0);
+            ed.apply();
         } catch (Exception e) {
             Log.e(TAG, "exploit exception", e);
             report("\nexception: " + e + "\n");
