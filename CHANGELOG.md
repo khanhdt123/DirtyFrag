@@ -1,6 +1,98 @@
 # Changelog
 
-## Unreleased
+## 1.19
+
+Everything below landed on `master` since `v1.18` (`3bad3cd`): merged PRs #190, #215 and #274, plus
+six cherry-picked commits from upstream DFRoot. `versionCode` 36, `versionName` 1.19.
+
+### Autorun no longer races itself at boot
+PR #190 (`@be3uchii`). On One UI, `LOCKED_BOOT_COMPLETED` and `BOOT_COMPLETED` can fire ~30 ms
+apart and `BootReceiver` reacted to both: two `ExploitRunner` threads racing over the same
+`crash_dump64` patch, the `/dev/df` interlock tripping on the second. The receiver now ignores
+every intent except `BOOT_COMPLETED` - one boot, one run.
+
+### Autorun pauses after repeated crash reboots
+Issue #235 (`@bygalacos`), PR #274. The receiver's only self-protection was the interlock that
+fires when `ExploitRunner.run(...)` *returns* an error - a run that dies mid-way (crash, panic,
+watchdog reset: the failure class of #129) never reaches it, so a crash-looping device keeps
+rebooting into the exploit with no escape but safe mode. Now one attempt marker is written to the
+device-protected prefs before each run, and three *unresolved* attempts - the run never returned,
+or su never showed up - inside a five-minute window set a pause flag and disable the receiver.
+The Autorun card says why it is paused; toggling the switch on is the resume gesture. Unresolved-
+only is the refinement over the issue's spec: a run that returns 0 with su confirmed clears the
+marker, so a healthy `auto_soft_reboot` cycle - every successful run ends in a ksud soft reboot by
+design - never trips the pause. Built and reviewed here; not yet watched on a device that actually
+crash-loops.
+
+### Vietnamese joins the locale list
+PR #215 (`@0xTOHO`). `values-vi/strings.xml` translates 87 of the 89 strings; the rest fall back
+to English under the same partial-locale convention `values-b+zh+Hans` follows.
+`locales_config.xml` registers `vi`.
+
+### The ko always fits its target
+Cherry-picked from upstream (`e487f1e7`, PR #231, `@thtro`). `detect_ko_target()` picked the
+*first* existing candidate; on the Galaxy Tab S11 (SM-X730) that is `libbinderdebug.so`, 86 KiB -
+too small for the ko, and `patch_ko()` died mid-write at EOF (`read_vendor ... got 0 bytes`). It
+now picks the *largest* existing candidate and logs its size, which on that device is
+`libstagefright_aidl_bufferpool2.so` at 185 KiB. The PR author verified on real hardware; here it
+compiles, and the fork has not run on a Tab S11. The "Tested devices" README note that came with
+the cherry-pick was dropped again before release (`afc0c97`), so only the `exp.c` behavior ships.
+
+### Upstream reliability fixes land
+Five of the seven commits of upstream PR #182 (`@hexlo404`), cherry-picked:
+
+- `exp.c`: the `waitpid` result is checked under `TEMP_FAILURE_RETRY`, so a helper killed by a
+  signal no longer reads as success; the dead `eos` macro is gone; sender and encap ports are
+  validated to 1-65535 before the chain starts (exit code 2); and the run aborts when the sender
+  port cannot be bound instead of continuing on a dead socket.
+- `elf_parser.c`: the missing `<stdint.h>` include, and short symbol-name reads are terminated
+  instead of running past a truncated name.
+- `include.inc`: the push/pop macros were broken; they are fixed.
+- `ExploitRunner.java`: IpSec transform resources are closed when setup fails partway, so a failed
+  attempt no longer leaks sockets and SAs across retries.
+
+Two commits were deliberately left out because this fork already covers their ground its own way:
+the lkm SELinux-enforcement verification (`dfroot.c` already patches the SELinux checks themselves
+when the `selinux_state` write is a no-op under `CONFIG_SECURITY_SELINUX_DEVELOP=n`), and the
+empty-`objcopy` guard (`lkm/Makefile` already defaults `OBJCOPY ?= llvm-objcopy`, so the recipe can
+never expand to an empty command). The getprop-parsing hunk of the `fgets` commit was dropped too:
+this fork's `read_device_versions()` already reads the version properties through
+`__system_property_get` - the same ground upstream #186 covers - so there was nothing left to
+patch.
+
+## 1.18
+
+Based on upstream DFRoot 4.6 - 4.7, plus one commit cherry-picked from upstream master (`7a6513a6`,
+PR #185). `versionCode` 35, `versionName` 1.18.
+
+### Simplified Chinese joins, and every UI string had to move for it
+PR #145 (`@edgeval`), restored after the branch behind it was deleted - the commits were still reachable
+from the PR's own ref, so the change came back whole. It adds `res/values/strings.xml`, the file this app
+never had, with `values-b+zh+Hans/strings.xml` beside it: every `android:text` and `contentDescription` in
+`activity_main.xml`, and every literal `MainActivity` used to paint with, now resolves through `R.string`.
+`res/xml/locales_config.xml` plus `android:localeConfig` names the two locales the app answers in. The
+app's own word stays put through it: `android:label` reads `@string/app_name`, marked
+`translatable="false"`, so the headline the update pill sizes itself against is the same word in either
+locale.
+
+The advanced log is translated at display rather than at source. `ExploitRunner`'s lines are the parse
+keys - `"=== SETUP ==="`, `"app version: "` - and the UI reads back what the chain wrote, so translating
+where a line is produced leaves the parser staring at text it no longer matches. `localizeLogLine()` runs
+inside `styleLogLine()` instead: `logBuffer` and the file `saveLog()` writes stay English, the screen
+reads Chinese. Three case-foldings on that path gained `Locale.ROOT` along the way - folding `init`
+through a Turkish locale gives `İNİT`, which `isHeader()` no longer matches, and rewriting an older run's
+`=== EXPLOIT FAILED ===` marker gives a dotless `ı` the next normalising pass cannot find.
+
+Honest limits. The wording is the contributor's and stays unproofread here. What has been watched since
+is the matching itself: on an SM-S931B under One UI 9, putting Simplified Chinese above English in the
+system language list brought up Chinese headlines, card titles, switches and log panel on the next launch,
+and taking it back out returned English. On this vendor that list is the only lever - One UI 9 offers no
+per-app language switch for DirtyFrag, and `android:localeConfig` registers nothing there. The same
+matching is what carries Chinese at API 31 and 32, where `localeConfig` (API 33) does not exist and the
+app simply follows the system locale. The saved log is the part not re-measured: `saveLog()` writes
+`logBuffer`, which the display-time translation never touches, so a Chinese session still saves English.
+The three boolean-label helpers in `D2Status` died with the change - yes/no, on/off and
+supported/unsupported are chosen from resources now, where the row is built.
 
 ### Android 12 can install: `minSdk` 32 -> 31
 The floor of 32 came down with upstream's initial commit rather than from anything this fork needs, and
@@ -64,20 +156,19 @@ The reading has a floor worth naming: su presence is checked at the three bind p
 already uses, so a manager that binds su somewhere else reads as HOOKED_NO_ROOT. That is why nothing
 in the wording claims the device failed, and why reboot is the right advice under either reading.
 
-### Carries the 1.18 identity while the release is still open
+### Carries the 1.18 identity
 
-`versionCode` 35, `versionName` 1.18. The heading above stays `Unreleased` deliberately - the release is
-not declared and more is coming before it is. What had to change is how a build of this tree identifies
-itself: `master` already carries every entry in this section, and the only builds of it anyone can
-install are the `DFRoot` artifacts of the `Build` workflow, which up to now announced themselves as
-1.17 and so were tellable apart from the installed release only by their `minSdk`. The version pill,
-the `app version:` line `ExploitRunner` writes into every log and the rest of the UI all read these
-values through `BuildConfig`, so the bump in `app/build.gradle.kts` moves all of them at once.
+`versionCode` 35, `versionName` 1.18, bumped in `app/build.gradle.kts` and read from there by the version
+pill, the `app version:` line `ExploitRunner` writes into every log and the rest of the UI through
+`BuildConfig` - so that one file is where the identity lives. What had to change was how a build of this
+tree identifies itself: `master` already carried every entry in this section, and the only builds of it
+anyone could install were the `DFRoot` artifacts of the `Build` workflow, which up to then announced
+themselves as 1.17 and so were tellable apart from the installed release only by their `minSdk`.
 
-Renaming this section to `## 1.18` remains the release step, and it is load-bearing rather than
-cosmetic: the workflow scrapes release notes by matching the heading against the tag (`v1.18` ->
-`## 1.18`), which is why an unreleased section feeds the pre-release builds now and the release notes
-later without being rewritten twice.
+Renaming this section from `Unreleased` to `## 1.18` is the release step, and it is load-bearing rather
+than cosmetic: the workflow scrapes release notes by matching the heading against the tag (`v1.18` ->
+`## 1.18`), which is why the same section could feed the pre-release builds and then the release notes
+without being rewritten twice.
 
 ## 1.17
 

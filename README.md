@@ -73,6 +73,7 @@ again after every reinstall.
   vendor clears that byte on its own schedule and a reboot drops DirtyFrag's root with it, so
   **Autorun Writer** asks for the same write again at every reroot
 - When a newer release is published, the headline itself becomes a lime **Update** pill - one tap from the release
+- **English, Simplified Chinese, Vietnamese UI**
 - Shizuku not needed
 
 ## FAQ
